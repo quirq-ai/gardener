@@ -2,9 +2,9 @@
   "branch": "main",
   "builders": {
     "xo-space-postsubmit": {
-      "commit": "1fa79245b9af1083ea7025a84701a9e1f9cd3cff",
+      "commit": "2fa1de4eb54b16d1aab5a331b0ecc1d5934976af",
       "state": "green",
-      "url": "https://github.com/quirq-ai/xo-space/actions/runs/47384133293"
+      "url": "https://github.com/quirq-ai/xo-space/actions/runs/47784790481"
     }
   },
   "coverage": {
@@ -14,13 +14,11 @@
     "missing": [
       "9397fd6ab1eef814592db1ebc6dc81eea0bced05 xo-space-postsubmit"
     ],
-    "pending": [
-      "2fa1de4eb54b16d1aab5a331b0ecc1d5934976af xo-space-postsubmit"
-    ],
+    "pending": [],
     "retried": [],
     "since": "d70c48aed3dda27ee73fbc44d9b00cd60073356c"
   },
-  "green": "1fa79245b9af1083ea7025a84701a9e1f9cd3cff",
+  "green": "2fa1de4eb54b16d1aab5a331b0ecc1d5934976af",
   "head": "2fa1de4eb54b16d1aab5a331b0ecc1d5934976af",
   "notes": [],
   "reason": "every post-submit builder's newest verdict is green",
