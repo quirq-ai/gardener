@@ -2,9 +2,9 @@
   "branch": "main",
   "builders": {
     "xo-postsubmit": {
-      "commit": "14ae1bd3ba1089e919540944805730cd2139a2ac",
+      "commit": "78306ae2982581aaafb5be173e39648d10d9e711",
       "state": "green",
-      "url": "https://github.com/quirq-ai/xo/actions/runs/41227919407"
+      "url": "https://github.com/quirq-ai/xo/actions/runs/48406486808"
     }
   },
   "coverage": {
@@ -12,13 +12,11 @@
     "cancelled": [],
     "commits": 29,
     "missing": [],
-    "pending": [
-      "78306ae2982581aaafb5be173e39648d10d9e711 xo-postsubmit"
-    ],
+    "pending": [],
     "retried": [],
     "since": "10937c629fae9bb823dc1ff77f3ca59b4dc1aa29"
   },
-  "green": "14ae1bd3ba1089e919540944805730cd2139a2ac",
+  "green": "78306ae2982581aaafb5be173e39648d10d9e711",
   "head": "78306ae2982581aaafb5be173e39648d10d9e711",
   "notes": [],
   "reason": "every post-submit builder's newest verdict is green",
