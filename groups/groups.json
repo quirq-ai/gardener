@@ -1,20 +1,4 @@
 {
-  "groups": [
-    {
-      "builders": [
-        "xo-postsubmit"
-      ],
-      "failed_steps": [
-        "xo-postsubmit: test (python-package)"
-      ],
-      "first_bad": "6e6d79b96310968278d3aab14ddc2b49c88642f3",
-      "kind": "test",
-      "last_good": "",
-      "repo": "xo",
-      "runs": [
-        "https://github.com/quirq-ai/xo/actions/runs/41022827119"
-      ]
-    }
-  ],
+  "groups": [],
   "schema": "qq-gardener-groups/1"
 }
