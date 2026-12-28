@@ -10,16 +10,18 @@
   "coverage": {
     "backfilling": [],
     "cancelled": [],
-    "commits": 40,
+    "commits": 41,
     "missing": [
       "9397fd6ab1eef814592db1ebc6dc81eea0bced05 xo-space-postsubmit"
     ],
-    "pending": [],
+    "pending": [
+      "57f16ca302f2720ecd04eda68f795c5f40559fff xo-space-postsubmit"
+    ],
     "retried": [],
     "since": "d70c48aed3dda27ee73fbc44d9b00cd60073356c"
   },
   "green": "d87a1e20d3ce04a3061e5f5b5134db76cb9ec59e",
-  "head": "d87a1e20d3ce04a3061e5f5b5134db76cb9ec59e",
+  "head": "57f16ca302f2720ecd04eda68f795c5f40559fff",
   "notes": [],
   "reason": "every post-submit builder's newest verdict is green",
   "red": [],
