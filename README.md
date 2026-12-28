@@ -236,6 +236,32 @@ mention people or add links.
 
 TODO(suraj): file stubs in the affected repo instead, which needs the bot identity there.
 
+## Test-failure reverts and revert precision (V1-GAR-01, V1-GAR-02)
+
+A test failure (a `test (...)` step failed on the post-submit run) is reverted like a build break:
+verified red twice with a green parent, made clean, counted in the ledger. It is only ever
+**proposed**: `[test_failure] submit_daily_limit = 0` in `auto_revert.toml`, so the gardener opens
+the revert PR, assigns it to the rotation (the policy-owner while the rotation is empty), and an
+owner lands it. Its body lists the failed steps and, as information only, the failing tests from
+the results store, all as inline code. Presubmit plants a test break and checks that it gets a
+proposed revert even in a repo that allows auto-landing.
+
+Each revert then gets one write-once verdict in the ledger (`verdicts/<id>.json`, schema
+`qq-revert-verdict/1`):
+
+- `confirmed`: it landed and every builder of its failure group is green on the revert's own
+  post-submit run;
+- `wrong`: its PR was closed without landing (the body asks a person to close a wrong revert), or
+  a builder of the group is still red on the revert's own run.
+
+Until then it is pending; one that neither lands nor closes within 14 days stays unjudged. The
+cycle keeps `summary/precision.json` on the ledger branch (schema `qq-gardener-precision/1`):
+confirmed, wrong and pending per failure type and in total, and `precision` = confirmed /
+(confirmed + wrong), `null` while nothing is judged. That file is what the scorecard reads.
+
+Like every revert, none of this runs live until the quirq gardener App exists and the ledger is
+bootstrapped (see "v0 status").
+
 ## v0 status
 
 | Item | What | PR | State |
@@ -256,7 +282,8 @@ token for exactly the repos infra-config onboards, and that step fails if one is
 revert lands on its own until a repo is listed in `auto_land_repos`.
 
 Out of scope for v0: test-failure reverts that land, revert precision, postmortem drafting and
-canary bisection (v1); agents holding the rotation (v2).
+canary bisection (v1, built offline above and below; live once the App exists); agents holding the
+rotation (v2).
 
 ## Working here
 

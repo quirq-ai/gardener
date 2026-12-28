@@ -63,7 +63,20 @@ def pr_body(g: groups_mod.Group, culprit: Commit, decision_reason: str, action: 
     runs = "\n".join(f"- {u}" for u in span_runs) or "- (none recorded)"
     land = ("The gardener queued it to land through the gate." if action is Action.LAND else
             f"Proposed only: {decision_reason}. A person or the gardener rotation lands it.")
-    return f"""Automatic revert by the quirq infra gardener (V0-GAR-03).
+    tests = ""
+    if g.kind == "test":
+        # V1-GAR-01: a test-failure revert is only proposed, so the owner who lands it needs to see
+        # what failed. Step and test names come from the run and the store: inline code only.
+        steps = "\n".join(f"- {inline(s, 200)}" for s in g.failed_steps[:20]) or "- (none named)"
+        named = "\n".join(f"- {inline(t, 200)}" for t in g.tests[:20]) or "- (none in the results store)"
+        tests = f"""
+Failed steps:
+{steps}
+
+Failing tests (from the results store; shown, never used to decide):
+{named}
+"""
+    return f"""Automatic revert by the quirq infra gardener (V0-GAR-03{", V1-GAR-01" if g.kind == "test" else ""}).
 
 Culprit: {culprit.sha} {inline(culprit.title, 200)}
 Failure group: `{g.key}` ({g.kind} failure in {", ".join(g.builders)})
@@ -71,7 +84,7 @@ Regression range: {g.last_good[:12] or "(none)"}..{g.first_bad[:12]}
 
 Red post-submit runs:
 {runs}
-
+{tests}
 {land}
 
 To reland, revert this revert with the fix and say what changed. If this revert is wrong,
@@ -183,6 +196,26 @@ def run(cfg: dict, repos: list[Repo], backend, ledger: Ledger, policy: Policy, n
         out += handle_repo(cfg, repo, status, commits, backend, ledger, policy, now, evidence, dry_run)
     if records is not None and not dry_run:
         out += follow_up(repos, backend, ledger, records, now)
+    if not dry_run:
+        out += judge_reverts(repos, backend, ledger, now)
+    return out
+
+
+def judge_reverts(repos: list[Repo], backend, ledger: Ledger, now: datetime) -> list[Outcome]:
+    """V1-GAR-02: a verdict for each revert whose outcome is known, and the precision summary the
+    scorecard reads. Never stops the cycle."""
+    from qqgarden import precision
+    out = []
+    try:
+        for j in precision.judge_all(repos, backend, ledger, now, LANDED_POLL):
+            if j.verdict != "pending":
+                out.append(Outcome(repo=j.repo, group="precision", kind="", step=f"revert-{j.verdict}",
+                                   reason=f"{j.id}: {j.reason}"))
+        if precision.write_summary(ledger, now):
+            ledger.sync([str(precision.SUMMARY.parent)], "summary: revert precision")
+    except Exception as err:   # noqa: BLE001 - precision is a report; the cycle goes on
+        out.append(Outcome(repo="", group="precision", kind="", step="error",
+                           reason=f"revert precision: {type(err).__name__}: {err}"))
     return out
 
 
@@ -382,7 +415,8 @@ def revert_culprit(cfg, repo: Repo, g: groups_mod.Group, culprit: Commit, backen
             ledger.reserve(Entry(id=rid, repo=repo.name, culprit=culprit.sha, kind=g.kind,
                                  action=action.value, created_at=timestamp(now), reason=reason,
                                  group=g.key, runs=g.runs, last_good=g.last_good, title=culprit.title,
-                                 culprit_landed_at=culprit.landed_at, tests=g.tests),
+                                 culprit_landed_at=culprit.landed_at, tests=g.tests,
+                                 builders=list(g.builders)),
                            recheck=lambda: "" if (r := judge()).action is action else
                            f"now {r.action.value}: {r.reason}")
         forge.push(made.workdir, repo, branch)

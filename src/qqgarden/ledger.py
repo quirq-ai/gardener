@@ -2,6 +2,7 @@
 
     <root>/reverts/<id>.json   written before the revert PR is opened (a reservation)
     <root>/landed/<id>.json    written when the gardener queues it to land
+    <root>/verdicts/<id>.json  whether the reverted commit was the culprit after all (V1-GAR-02)
 
 A reservation with action "land" counts against the submit limit as soon as it exists.
 
@@ -46,6 +47,7 @@ class Entry:
     title: str = ""           # the culprit's title
     culprit_landed_at: str = ""
     tests: list[str] = field(default_factory=list)
+    builders: list[str] = field(default_factory=list)   # the group's red builders
     schema: str = SCHEMA
 
 
@@ -134,6 +136,17 @@ class Ledger:
         if git.run(["diff", "--cached", "--quiet"], cwd=self.root, check=False).returncode == 0:
             return
         self._commit_push(message)
+
+    def set_verdict(self, rid: str, verdict: str, reason: str, at: str) -> None:
+        """V1-GAR-02: written once, when the revert's outcome is known (precision.py)."""
+        self._write_once(self.root / "verdicts" / f"{rid}.json",
+                         {"id": rid, "verdict": verdict, "reason": reason, "judged_at": at,
+                          "schema": "qq-revert-verdict/1"})
+
+    def verdicts(self) -> dict[str, dict]:
+        d = self.root / "verdicts"
+        return {json.loads(p.read_text())["id"]: json.loads(p.read_text())
+                for p in (sorted(d.glob("*.json")) if d.is_dir() else [])}
 
     def revert_links(self) -> dict[str, str]:
         d = self.root / "links"

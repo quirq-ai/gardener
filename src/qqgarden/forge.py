@@ -11,6 +11,7 @@
     rerun(repo, run_url) -> bool             # re-run a failed post-submit run, to verify a culprit
     commit_url(repo, sha) -> str
     landed(repo, url) -> str                 # the revert's commit URL once it is on the branch, else ""
+    closed_unmerged(repo, url) -> bool       # the revert PR was closed without landing (V1-GAR-02)
 
 A forge that cannot write (no bot identity) raises NoIdentity from the write calls, and the
 cycle then only reports what it would have done.
