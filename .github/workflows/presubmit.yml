@@ -67,3 +67,5 @@ jobs:
         run: python -m pytest -q -p no:cacheprovider tests/test_cycle.py::test_planted_test_break_gets_a_proposed_revert tests/test_cycle.py::test_revert_precision_counts_a_confirmed_culprit -v
       - name: a planted canary failure is bisected to its commit (V1-GAR-04 done-when, offline)
         run: python -m pytest -q -p no:cacheprovider tests/test_canary.py::test_planted_canary_failure_is_bisected_to_its_commit -v
+      - name: every canary rollback gets a postmortem draft within 24 h, each claim citing evidence (V1-GAR-03 done-when, offline)
+        run: python -m pytest -q -p no:cacheprovider tests/test_postmortem.py::test_every_canary_rollback_has_a_draft_within_24_hours tests/test_postmortem.py::test_a_rollback_draft_cites_evidence_for_every_claim -v

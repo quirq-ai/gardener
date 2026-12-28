@@ -198,6 +198,61 @@ def cmd_canary_bisect(args) -> int:
     return 0 if res.culprit else 1
 
 
+def cmd_postmortem_draft(args) -> int:
+    """V1-GAR-03: draft a postmortem from one failure record; with --open, file it and link it."""
+    from qqresults import failures
+    from qqgarden import postmortem
+    cfg = config.load(Path(args.config))
+    state = failures.read(Path(args.record))
+    trig = postmortem.trigger_for(cfg, state.record.kind)
+    if trig.mode == "track":
+        print(f"{state.record.id}: trigger {trig.event} is track only; no postmortem")
+        return 0
+
+    def load(path):
+        return json.loads(Path(path).read_text()) if path else None
+    repo = next((r for r in config.repos(cfg) if r.name == state.record.repo.rsplit("/", 1)[-1]), None)
+    slug = repo.slug if repo else ""
+    body = postmortem.draft(cfg, Path(args.config), state, args.record_url, load(args.canary_run),
+                            load(args.bisect), commit_url=(lambda sha: f"https://github.com/{slug}/commit/{sha}")
+                            if slug else (lambda sha: f"`{sha[:12]}`"))
+    if args.out:
+        Path(args.out).write_text(body)
+    if args.open:
+        from qqgarden import tracker
+        t = (tracker.LocalTracker(Path(args.tracker_dir)) if args.tracker_dir
+             else tracker.GitHubTracker.from_env())
+        if t is None:
+            raise GardenerError("--open needs a tracker: GITHUB_REPOSITORY and GITHUB_TOKEN, or --tracker-dir")
+        if state.links.get("postmortem"):
+            print(f"{state.record.id}: already has a postmortem: {state.links['postmortem']}")
+            return 0
+        title = body.splitlines()[1].removeprefix("# ")
+        url = t.open_postmortem(state.record.id, title, body, cfg["postmortem"]["policy"]["label"])
+        failures.add_link(Path(args.record), "postmortem", url)
+        print(url)
+    elif not args.out:
+        print(body, end="")
+    return 0
+
+
+def cmd_postmortem_due(args) -> int:
+    """Records of `required` triggers without a postmortem; exit 1 if any is past draft_within_hours."""
+    from qqgarden import postmortem
+    cfg = config.load(Path(args.config))
+    now = postsubmit.parse_time(args.now) if args.now else datetime.now(timezone.utc)
+    items = postmortem.due(cfg, Path(args.records), now)
+    if args.json:
+        print(json.dumps([d.__dict__ for d in items], sort_keys=True, indent=2))
+    for d in items if not args.json else []:
+        state = ("no trigger names this kind" if not d.event else
+                 "OVERDUE" if d.overdue else "due")
+        print(f"{d.id}: {state} ({d.kind}{', ' + d.event if d.event else ''}, opened {d.opened_at})")
+    if not items and not args.json:
+        print("no postmortem is due")
+    return 1 if any(d.overdue or not d.event for d in items) else 0
+
+
 def _repos(cfg: dict, names: list[str] | None):
     repos = config.repos(cfg)
     if names:
@@ -389,6 +444,25 @@ def main(argv: list[str] | None = None) -> int:
     cb.add_argument("--out", metavar="FILE", help="also write the result (qq-canary-bisect/1) here")
     cb.add_argument("--json", action="store_true")
     cb.set_defaults(func=cmd_canary_bisect)
+
+    pm = sub.add_parser("postmortem", help="postmortem drafts from failure records (V1-GAR-03)")
+    pms = pm.add_subparsers(dest="pm", required=True)
+    d = pms.add_parser("draft", help="draft one record's postmortem, every claim citing its evidence")
+    d.add_argument("--config", required=True, help="infra-config checkout (postmortem.toml, template)")
+    d.add_argument("--record", required=True, help="the failure record's directory (qqresults layout)")
+    d.add_argument("--record-url", default="", help="where people read the record (its issue mirror)")
+    d.add_argument("--canary-run", help="the day's canary run record (qq-canary-run/1), for a canary failure")
+    d.add_argument("--bisect", help="`qqgarden canary-bisect --json` output for it")
+    d.add_argument("--out", metavar="FILE", help="write the draft here")
+    d.add_argument("--open", action="store_true", help="file it as an issue and link it to the record")
+    d.add_argument("--tracker-dir", help="with --open: keep the issue as a file here (offline)")
+    d.set_defaults(func=cmd_postmortem_draft)
+    du = pms.add_parser("due", help="records whose postmortem is required and not drafted yet")
+    du.add_argument("--config", required=True)
+    du.add_argument("--records", required=True, help="a directory of failure records (a store's failures/)")
+    du.add_argument("--now", help="RFC 3339 time to judge against (default: now)")
+    du.add_argument("--json", action="store_true")
+    du.set_defaults(func=cmd_postmortem_due)
 
     c = sub.add_parser("cycle", help="observe, group and revert verified culprits within the caps (V0-GAR-03)")
     live(c)

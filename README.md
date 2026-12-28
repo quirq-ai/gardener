@@ -283,6 +283,35 @@ commit that last shipped names no commit and is refused. Reverting the culprit i
 12-commit repo, writes a held canary record over it and checks that the culprit is named.
 TODO(expert): which check each canary stage maps to, and running this from release's held signal.
 
+## Postmortem drafts (V1-GAR-03)
+
+Every failure record (test-pipelines' `Failure`) belongs to one postmortem.toml trigger: the
+trigger's `records` list names the record kinds it covers (V1-CFG-04; for example
+`canary-deploy-failed` covers `canary-held` and `canary-rollback`). The gardener never guesses: a
+kind no trigger names is an error for `draft` and is listed by `due`.
+
+```sh
+qqgarden postmortem draft --config <infra-config> --record <failures/<record dir>> \
+  --canary-run runs/2026-12-26.json --bisect bisect.json [--out draft.md | --open]
+qqgarden postmortem due --config <infra-config> --records <failures dir>   # exit 1 if one is overdue
+```
+
+`draft` fills infra-config's `templates/postmortem.md` for a `required` or `stub` trigger (a
+`track` one gets none), blameless and from evidence only: each sentence of the summary, each
+timeline row and the record needs cite the record, the canary run, the operation key or a commit.
+The root cause is written only from a verified bisection (`canary-bisect`, above) and is marked as
+inferred, with its probes; without one it says it is not known. Impact on users, action items and
+lessons are left for the reviewing owner (`[policy] reviewed_by`). Text from records and runs is
+inline code, the record is read through qqresults' public view, and a security-looking record gets
+no public draft. `--open` files the draft as an issue in this repo (labelled `postmortem`, found
+again by its marker, so never twice) and links it to the record as `postmortem`.
+
+`due` lists the records of `required` triggers that have no postmortem yet, and which are past
+`[policy] draft_within_hours` (24): the check behind "a draft for every canary rollback within
+24 h". Presubmit runs it on a planted rollback: due, overdue after 24 h, and cleared by `--open`.
+Until infra-config's V1-CFG-04 change is pinned here, the tests add the `records` lines to a copy
+of the pinned config.
+
 ## v0 status
 
 | Item | What | PR | State |
