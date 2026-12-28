@@ -181,7 +181,7 @@ def cmd_canary_bisect(args) -> int:
     except (OSError, ValueError) as e:
         raise GardenerError(f"{args.run_record}: not a canary run record: {e}") from None
     probe = bisect.CommandProbe(Path(args.repo_dir), args.run, args.timeout)
-    res = canary.bisect_run(record, Path(args.repo_dir), probe, verify)
+    res = canary.bisect_run(record, Path(args.repo_dir), probe, verify, commit=args.commit or "")
     text = json.dumps(res.to_dict(), sort_keys=True, indent=2) + "\n"
     if args.out:
         Path(args.out).write_text(text)
@@ -245,12 +245,15 @@ def cmd_postmortem_due(args) -> int:
     if args.json:
         print(json.dumps([d.__dict__ for d in items], sort_keys=True, indent=2))
     for d in items if not args.json else []:
-        state = ("no trigger names this kind" if not d.event else
-                 "OVERDUE" if d.overdue else "due")
+        if d.error:
+            print(f"{d.id}: UNREADABLE ({d.error})")
+            continue
+        state = ("no trigger names this kind" if not d.event else "OVERDUE" if d.overdue else
+                 "private: security-looking, a person drafts it off the public tracker" if d.private else "due")
         print(f"{d.id}: {state} ({d.kind}{', ' + d.event if d.event else ''}, opened {d.opened_at})")
     if not items and not args.json:
         print("no postmortem is due")
-    return 1 if any(d.overdue or not d.event for d in items) else 0
+    return 1 if any(postmortem.needs_person(d) for d in items) else 0
 
 
 def _repos(cfg: dict, names: list[str] | None):
@@ -442,6 +445,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="the failed stage's check as a shell command; exit 0 pass, 125 can't tell, else fail")
     cb.add_argument("--timeout", type=int, default=1800, help="seconds per probe; a timeout is can't tell")
     cb.add_argument("--out", metavar="FILE", help="also write the result (qq-canary-bisect/1) here")
+    cb.add_argument("--commit", help="the failed canary on this commit, when the day has more than one "
+                                     "(default: the newest that failed a stage)")
     cb.add_argument("--json", action="store_true")
     cb.set_defaults(func=cmd_canary_bisect)
 

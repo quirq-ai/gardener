@@ -17,6 +17,7 @@ without a failed stage, names no commit and is refused, as is a record of anothe
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -29,6 +30,7 @@ SCHEMA = "qq-canary-bisect/1"
 # Outcomes in which a stage of the canary failed on its commit. V1-REL-01 writes "rolled-back"
 # with a failed `soak` stage; a soak with no data rolls nothing back, so it is not one of these.
 FAILED_OUTCOMES = ("held", "rolled-back")
+SHA = re.compile(r"[0-9a-f]{40}")
 
 
 @dataclass
@@ -51,19 +53,40 @@ class CanaryBisect:
         return dict(self.__dict__)
 
 
-def failed_run(record: dict) -> dict:
-    """The day's failed canary: the record itself or one of its `later` runs, the newest that
-    failed. Raises when the record names no failed stage."""
-    if record.get("schema") != RUN_SCHEMA:
-        raise GardenerError(f"not a {RUN_SCHEMA} record (schema {record.get('schema')!r}); "
-                            "the gardener needs updating for it")
-    runs = [record, *record.get("later", [])]
-    failed = [r for r in runs if r.get("outcome") in FAILED_OUTCOMES and failed_stage(r)]
-    if not failed:
-        outcomes = ", ".join(sorted({str(r.get("outcome")) for r in runs}))
-        raise GardenerError(f"{record.get('repo')} {record.get('date')}: no canary failed a stage "
+def runs(record) -> list[dict]:
+    """Every run the day's record holds, as release's `runs_on` lists them: the top-level one,
+    then `earlier` (a hold goes on top and moves what was there, a rollback say, here), then
+    `later`. Anything that is not a run object is refused, never a traceback."""
+    if not isinstance(record, dict) or record.get("schema") != RUN_SCHEMA:
+        got = record.get("schema") if isinstance(record, dict) else type(record).__name__
+        raise GardenerError(f"not a {RUN_SCHEMA} record (schema {got!r}); the gardener needs updating for it")
+    extra = [record.get(k) or [] for k in ("earlier", "later")]
+    if not all(isinstance(x, list) and all(isinstance(r, dict) for r in x) for x in extra):
+        raise GardenerError(f"{RUN_SCHEMA}: `earlier` and `later` must be lists of runs")
+    top = {k: v for k, v in record.items() if k not in ("earlier", "later")}
+    out = [top, *extra[0], *extra[1]]
+    if not all(isinstance(r.get("stages", []), list) and all(isinstance(x, dict) for x in r.get("stages", []))
+               for r in out):
+        raise GardenerError(f"{RUN_SCHEMA}: a run's `stages` must be a list of objects")
+    return out
+
+
+def failed_runs(record) -> list[dict]:
+    """The day's canaries that failed a stage, oldest first (by started_at, else as listed)."""
+    found = [r for r in runs(record) if r.get("outcome") in FAILED_OUTCOMES and failed_stage(r)]
+    return sorted(found, key=lambda r: str(r.get("started_at") or ""))
+
+
+def failed_run(record, commit: str = "") -> dict:
+    """The day's failed canary: the newest one that failed a stage, or with `commit` the newest
+    one on that commit. Raises when there is none."""
+    found = [r for r in failed_runs(record) if not commit or r.get("commit") == commit]
+    if not found:
+        outcomes = ", ".join(sorted({str(r.get("outcome")) for r in runs(record)}))
+        on = f" on {commit[:12]}" if commit else ""
+        raise GardenerError(f"{record.get('repo')} {record.get('date')}: no canary failed a stage{on} "
                             f"({outcomes}); nothing to bisect")
-    return failed[-1]
+    return found[-1]
 
 
 def failed_stage(run: dict) -> dict | None:
@@ -74,6 +97,8 @@ def suspects(repo_dir: Path, good: str, bad: str) -> tuple[list[str], str]:
     """First-parent commits in good..bad, oldest first, and the first one's real first parent."""
     if not good:
         raise GardenerError("the failed canary has no previous shipped canary; nothing to bisect against")
+    if not (SHA.fullmatch(good) and SHA.fullmatch(bad)):
+        raise GardenerError("the canary record's commit and previous must be full 40-hex commits")
     if good == bad:
         raise GardenerError(f"previous and failed canary are the same commit {bad[:12]}: the failure is "
                             "not in a commit (an environment or a flaky stage); for a person")
@@ -87,8 +112,8 @@ def suspects(repo_dir: Path, good: str, bad: str) -> tuple[list[str], str]:
 
 
 def bisect_run(record: dict, repo_dir: Path, probe: Callable[[str], bisect.Probe],
-               verify: bool) -> CanaryBisect:
-    run = failed_run(record)
+               verify: bool, commit: str = "") -> CanaryBisect:
+    run = failed_run(record, commit)
     stage = failed_stage(run) or {}
     res = CanaryBisect(repo=str(run.get("repo", "")), date=str(run.get("date", "")),
                        run_url=str(run.get("run_url", "")), stage=str(stage.get("name", "")),

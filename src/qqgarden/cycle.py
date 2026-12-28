@@ -209,7 +209,8 @@ def judge_reverts(repos: list[Repo], backend, ledger: Ledger, now: datetime) -> 
     try:
         for j in precision.judge_all(repos, backend, ledger, now, LANDED_POLL):
             if j.verdict != "pending":
-                out.append(Outcome(repo=j.repo, group="precision", kind="", step=f"revert-{j.verdict}",
+                out.append(Outcome(repo=j.repo, group="precision", kind="",
+                                   step="error" if j.verdict == "error" else f"revert-{j.verdict}",
                                    reason=f"{j.id}: {j.reason}"))
         if precision.write_summary(ledger, now):
             ledger.sync([str(precision.SUMMARY.parent)], "summary: revert precision")

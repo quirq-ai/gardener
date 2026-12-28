@@ -70,7 +70,7 @@ def canary_run():
 
 
 def bisected(culprit):
-    return {"schema": "qq-canary-bisect/1", "culprit": culprit, "verified": True, "stage": "soak",
+    return {"schema": "qq-canary-bisect/1", "repo": "xo-space", "culprit": culprit, "verified": True, "stage": "soak",
             "good": GOOD, "bad": BAD, "suspects": 4,
             "probes": [[culprit, "fail"], [GOOD, "pass"], [culprit, "fail"], [GOOD, "pass"]]}
 
@@ -150,15 +150,99 @@ def test_every_canary_rollback_has_a_draft_within_24_hours(root_v1, tmp_path, ca
     assert "already has a postmortem" in capsys.readouterr().out
 
 
-def test_a_record_kind_no_trigger_names_is_reported(root_v1, tmp_path, capsys):
+def test_a_record_kind_no_trigger_names_is_reported(cfg_v1, tmp_path):
+    """infra-config's validate (from #44) refuses a config that leaves a kind out; the gardener
+    still lists such a record rather than drop it."""
+    for t in cfg_v1["postmortem"]["trigger"]:
+        if "red-run" in t.get("records", []):
+            t["records"].remove("red-run")
     f = failures.new("red-run", "quirq-ai/xo-space", "123", run_id="123")
     failures.open_record(f, tmp_path / "failures")
-    assert cli.main(["postmortem", "due", "--config", str(root_v1), "--records", str(tmp_path / "failures"),
-                     "--now", "2026-12-27T10:00:00Z"]) == 1
-    assert "no trigger names this kind" in capsys.readouterr().out
+    [d] = postmortem.due(cfg_v1, tmp_path / "failures", datetime(2026, 12, 27, 10, tzinfo=timezone.utc))
+    assert d.event == "" and postmortem.needs_person(d)
 
 
 def test_track_and_stub_triggers_are_not_due(cfg_v1, tmp_path):
     f = failures.new("auto-revert", "quirq-ai/xo-space", "e" * 40)
     failures.open_record(f, tmp_path / "failures")
     assert postmortem.due(cfg_v1, tmp_path / "failures", datetime.now(timezone.utc) + timedelta(days=9)) == []
+
+
+@pytest.mark.parametrize("change,why", [
+    (lambda run, b: run.update(repo="innernet"), "canary run is for 'innernet'"),
+    (lambda run, b: run.update(commit="e" * 40), "no failed run on bbbbbbbbbbbb"),
+    (lambda run, b: b.update(bad="e" * 40), "bad differ"),
+    (lambda run, b: b.update(good="e" * 40), "good differ"),
+    (lambda run, b: b.update(stage="verify"), "stage differ"),
+    (lambda run, b: b.update(repo="innernet"), "repo differ"),
+    (lambda run, b: b.update(schema="qq-canary-bisect/2"), "schema differ"),
+    (lambda run, b: b.update(culprit="HEAD~1"), "not commits and answers"),
+    (lambda run, b: b.update(probes=[["d" * 40, "fail <img>"]]), "not commits and answers"),
+])
+def test_evidence_about_something_else_is_refused(cfg_v1, config_root, tmp_path, change, why):
+    """The draft cites only this record's run and a bisection of that run's range and stage."""
+    state = rollback_record(tmp_path / "failures")
+    run, b = canary_run(), bisected("d" * 40)
+    change(run, b)
+    with pytest.raises(GardenerError, match=re.escape(why)):
+        postmortem.draft(cfg_v1, config_root, state, canary_run=run, bisected=b)
+
+
+def test_a_bisection_needs_its_canary_run(cfg_v1, config_root, tmp_path):
+    state = rollback_record(tmp_path / "failures")
+    with pytest.raises(GardenerError, match="needs the canary run"):
+        postmortem.draft(cfg_v1, config_root, state, bisected=bisected("d" * 40))
+
+
+def test_a_rollback_moved_under_earlier_by_a_later_hold_is_found(cfg_v1, config_root, tmp_path):
+    """release puts a same-day hold on top and moves the rollback to `earlier`."""
+    state = rollback_record(tmp_path / "failures")
+    rollback = canary_run()
+    hold = {**canary_run(), "commit": "f" * 40, "previous": BAD, "outcome": "held",
+            "started_at": "2026-12-26T13:00:00Z",
+            "stages": [{"name": "verify", "ok": False, "ran": True, "detail": "tests failed"}]}
+    day = {**hold, "earlier": [{k: v for k, v in rollback.items()}]}
+    body = postmortem.draft(cfg_v1, config_root, state, canary_run=day, bisected=bisected("d" * 40))
+    assert "`soak`" in body and "tests failed" not in body and "Inferred from a verified" in body
+    from qqgarden import canary
+    assert canary.failed_run(day)["outcome"] == "held"
+    assert canary.failed_run(day, commit=BAD)["outcome"] == "rolled-back"
+
+
+def test_canary_run_fields_never_reach_the_draft_raw(cfg_v1, config_root, tmp_path):
+    state = rollback_record(tmp_path / "failures")
+    run = canary_run()
+    run.update(run_url="https://evil.invalid/x @octocat", started_at="![x](https://evil.invalid/p.png)",
+               finished_at="@octocat", stages=[{"name": "soak <b>", "ok": False, "ran": True, "detail": "d"}])
+    body = postmortem.draft(cfg_v1, config_root, state, canary_run=run)
+    for raw in ("@octocat", "![x]", "<b>"):
+        assert all(raw not in part for part in body.split("`")[0::2]), raw   # only inside code spans
+    assert "`withheld`" in body                     # an unknown stage name is not a public label
+
+
+def test_stage_detail_that_reads_as_security_is_withheld(cfg_v1, config_root, tmp_path):
+    state = rollback_record(tmp_path / "failures")
+    run = canary_run()
+    run["stages"][1]["detail"] = "auth bypass: token leaked CVE-2026-1234"
+    body = postmortem.draft(cfg_v1, config_root, state, canary_run=run)
+    assert "bypass" not in body and "CVE" not in body and "detail withheld" in body
+
+
+def test_a_fuzz_record_is_private_never_overdue(root_v1, tmp_path, capsys):
+    f = failures.new("fuzz", "quirq-ai/xo-space", "crash-1", stage="fuzz-smoke")
+    failures.open_record(f, tmp_path / "failures")
+    assert cli.main(["postmortem", "due", "--config", str(root_v1), "--records", str(tmp_path / "failures"),
+                     "--now", "2027-01-27T10:00:00Z"]) == 0
+    assert "private: security-looking" in capsys.readouterr().out
+
+
+def test_an_unreadable_record_is_listed_and_the_rest_still_are(root_v1, tmp_path, capsys):
+    records = tmp_path / "failures"
+    rollback_record(records, opened_at="2026-12-26T09:10:00Z")
+    bad = records / "qq-failure-broken"
+    bad.mkdir()
+    (bad / failures.RECORD).write_text("{not json")
+    assert cli.main(["postmortem", "due", "--config", str(root_v1), "--records", str(records),
+                     "--now", "2026-12-27T10:00:00Z"]) == 1
+    out = capsys.readouterr().out
+    assert "qq-failure-broken: UNREADABLE" in out and "OVERDUE (canary-rollback" in out

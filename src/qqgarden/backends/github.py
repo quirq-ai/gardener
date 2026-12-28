@@ -220,7 +220,7 @@ class Backend:
         return self.commit_url(repo, sha) if sha else ""
 
     def closed_unmerged(self, repo: Repo, url: str) -> bool:
-        """The revert PR was closed and never merged: a person judged the culprit innocent."""
+        """The revert PR was closed and never merged (precision counts it apart, as `closed`)."""
         number = url.rstrip("/").rsplit("/", 1)[-1]
         if not number.isdigit():
             return False

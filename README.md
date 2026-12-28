@@ -251,13 +251,18 @@ Each revert then gets one write-once verdict in the ledger (`verdicts/<id>.json`
 
 - `confirmed`: it landed and every builder of its failure group is green on the revert's own
   post-submit run;
-- `wrong`: its PR was closed without landing (the body asks a person to close a wrong revert), or
-  a builder of the group is still red on the revert's own run.
+- `wrong`: it landed and a builder of the group is still red on the revert's own run, a real red:
+  the last two attempts concluded `failure` and the failed steps are build or test steps. A
+  time-out, a broken workflow, an infra step or a single red attempt leaves it pending;
+- `closed`: its PR was closed without landing. That may be an innocent commit, a fix forward or a
+  revert by hand, so it is counted apart, never as wrong;
+- `expired`: no verdict within 14 days.
 
-Until then it is pending; one that neither lands nor closes within 14 days stays unjudged. The
-cycle keeps `summary/precision.json` on the ledger branch (schema `qq-gardener-precision/1`):
-confirmed, wrong and pending per failure type and in total, and `precision` = confirmed /
-(confirmed + wrong), `null` while nothing is judged. That file is what the scorecard reads.
+Until then it is pending. One revert the API cannot answer for is skipped for that cycle; the
+others are still judged. The cycle keeps `summary/precision.json` on the ledger branch (schema
+`qq-gardener-precision/1`): confirmed, wrong, closed, expired and pending per failure type and in
+total, and `precision` = confirmed / (confirmed + wrong), `null` while nothing is judged. That
+file is what the scorecard reads.
 
 Like every revert, none of this runs live until the quirq gardener App exists and the ledger is
 bootstrapped (see "v0 status").
@@ -278,8 +283,11 @@ qqgarden canary-bisect --config <infra-config> --run-record runs/2026-12-26.json
 
 The result (schema `qq-canary-bisect/1`) names the stage, the range, every probe and the culprit,
 verified or not. A canary that errored, was held without a failed stage, or failed on the same
-commit that last shipped names no commit and is refused. Reverting the culprit is
-`qqgarden revert` with this result's culprit, within the caps. Presubmit plants a break in a
+commit that last shipped names no commit and is refused. The day's record keeps every run
+(`earlier` and `later` too); the newest failed one is bisected, or the one on `--commit`.
+`qqgarden revert` does not take a canary culprit: it reverts only suspects of a red post-submit
+range, so a commit that fails only the canary is reverted or fixed by a person, from this
+result. Presubmit plants a break in a
 12-commit repo, writes a held canary record over it and checks that the culprit is named.
 TODO(expert): which check each canary stage maps to, and running this from release's held signal.
 
@@ -302,13 +310,18 @@ timeline row and the record needs cite the record, the canary run, the operation
 The root cause is written only from a verified bisection (`canary-bisect`, above) and is marked as
 inferred, with its probes; without one it says it is not known. Impact on users, action items and
 lessons are left for the reviewing owner (`[policy] reviewed_by`). Text from records and runs is
-inline code, the record is read through qqresults' public view, and a security-looking record gets
-no public draft. `--open` files the draft as an issue in this repo (labelled `postmortem`, found
+inline code, times and the run link are shown as they are only in their own strict shape, stage
+names only when they are public labels, and a stage detail that reads as security-related is
+withheld; the record is read through qqresults' public view, and a security-looking record gets
+no public draft. The canary run and bisection must be this record's: the same repo and first bad
+commit, and the bisection of that run's range and failed stage; anything else is refused. `--open` files the draft as an issue in this repo (labelled `postmortem`, found
 again by its marker, so never twice) and links it to the record as `postmortem`.
 
 `due` lists the records of `required` triggers that have no postmortem yet, and which are past
 `[policy] draft_within_hours` (24): the check behind "a draft for every canary rollback within
-24 h". Presubmit runs it on a planted rollback: due, overdue after 24 h, and cleared by `--open`.
+24 h". A security-looking record (every `fuzz` record) is listed as private and never overdue,
+since its postmortem is a person's, off the public tracker; a record that cannot be read is
+listed and the rest still are. Presubmit runs it on a planted rollback: due, overdue after 24 h, and cleared by `--open`.
 Until infra-config's V1-CFG-04 change is pinned here, the tests add the `records` lines to a copy
 of the pinned config.
 
