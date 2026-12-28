@@ -253,7 +253,8 @@ Each revert then gets one write-once verdict in the ledger (`verdicts/<id>.json`
   post-submit run;
 - `wrong`: it landed and a builder of the group is still red on the revert's own run, a real red:
   the last two attempts concluded `failure` and the failed steps are build or test steps. A
-  time-out, a broken workflow, an infra step or a single red attempt leaves it pending;
+  time-out, a broken workflow or an infra step leaves it pending. After a first red attempt the
+  cycle asks once for a re-run of the failed jobs, so a wrong revert is judged, not left to expire;
 - `closed`: its PR was closed without landing. That may be an innocent commit, a fix forward or a
   revert by hand, so it is counted apart, never as wrong;
 - `expired`: no verdict within 14 days.

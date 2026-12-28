@@ -8,7 +8,8 @@ outcome is known:
 - `wrong`: the revert landed and a builder of the group is still red on the revert's own run, a
   real red: the run's last two attempts both concluded `failure` (never green), and its failed
   steps are a build or test step (groups.classify), not infra. A time-out, a broken workflow, a
-  fetch outage or one red attempt is not a verdict: the revert stays pending.
+  fetch outage or one red attempt is not a verdict: the revert stays pending, and after a first red
+  attempt the cycle asks once for a re-run of the failed jobs (nothing else re-runs it).
 - `closed`: the revert PR was closed without landing. A person may have found the commit
   innocent, or fixed it forward, or reverted it by hand, so this is counted on its own and never
   as wrong or confirmed.
@@ -92,6 +93,16 @@ def _not_a_real_red(run, repo: Repo, backend) -> str:
     if RunState.GREEN in states:
         return "green on another attempt"
     if attempts[-2:] != ["failure", "failure"]:
+        if run.attempt == 1:
+            # Nothing else re-runs a landed revert's run, so without this a wrong revert would stay
+            # pending until it expires and precision would drift towards 100 %. One re-run of the
+            # failed jobs, asked once: a run past its first attempt is never asked again.
+            try:
+                asked = backend.forge.rerun(repo, run.url, True)
+            except Exception as err:   # noqa: BLE001 - no identity, or the API refused
+                return f"red once; a re-run could not be asked for ({type(err).__name__})"
+            return "red once; asked for one re-run of its failed jobs" if asked else \
+                "red once; the re-run was refused"
         return "red once; waiting for a second red attempt"
     kind = classify(backend.failed_steps(repo, run.url), None)
     if kind not in ("build", "test"):

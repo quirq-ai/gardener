@@ -674,3 +674,36 @@ def test_no_precision_summary_before_the_first_revert(cfg, tmp_path):
     led = Ledger(tmp_path / "ledger")
     assert precision.write_summary(led, NOW) is False and not (tmp_path / "ledger").exists()
     assert precision.summary(led, NOW)["by_kind"]["all"]["precision"] is None
+
+
+def test_a_first_red_on_the_revert_asks_once_for_a_re_run(cfg, tmp_path, monkeypatch):
+    """Nothing else re-runs a landed revert's run: without this a wrong revert never gets its
+    second red and precision drifts to 100 %."""
+    from qqgarden.backends import localforge
+    asked = []
+    monkeypatch.setattr(localforge.LocalForge, "rerun",
+                        lambda self, repo, url, failed_only=True: asked.append((url, failed_only)) or True)
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    _land_pr(tmp_path, xo, "failure", attempts=1)
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    assert asked == [("https://example.invalid/xo-space/runs/300", True)]
+    # The re-run came back red too: now it is judged wrong, and nothing more is asked.
+    xo["runs"].append({**xo["runs"][-1], "attempt": 2})
+    out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    [v] = [x for x in out if x.group == "precision"]
+    assert v.step == "revert-wrong" and len(asked) == 1
+
+
+def test_a_red_past_its_first_attempt_is_not_re_run_again(cfg, tmp_path, monkeypatch):
+    from qqgarden.backends import localforge
+    asked = []
+    monkeypatch.setattr(localforge.LocalForge, "rerun",
+                        lambda self, repo, url, failed_only=True: asked.append(url) or True)
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    _land_pr(tmp_path, xo, "failure", attempts=1)
+    xo["runs"].append({**xo["runs"][-1], "conclusion": "cancelled", "attempt": 2})
+    xo["runs"].append({**xo["runs"][-1], "conclusion": "failure", "attempt": 3})
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    assert asked == []
