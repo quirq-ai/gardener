@@ -171,6 +171,33 @@ def cmd_bisect(args) -> int:
     return 0 if res.culprit else 1
 
 
+def cmd_canary_bisect(args) -> int:
+    """V1-GAR-04: bisect a held canary's range (previous shipped .. failed commit) to its commit."""
+    from qqgarden import canary
+    cfg = config.load(Path(args.config))
+    verify = cfg["auto_revert"]["policy"]["require_culprit_verification"]
+    try:
+        record = json.loads(Path(args.run_record).read_text())
+    except (OSError, ValueError) as e:
+        raise GardenerError(f"{args.run_record}: not a canary run record: {e}") from None
+    probe = bisect.CommandProbe(Path(args.repo_dir), args.run, args.timeout)
+    res = canary.bisect_run(record, Path(args.repo_dir), probe, verify)
+    text = json.dumps(res.to_dict(), sort_keys=True, indent=2) + "\n"
+    if args.out:
+        Path(args.out).write_text(text)
+    if args.json:
+        print(text, end="")
+    else:
+        print(f"{res.repo} canary {res.date}: held at {res.stage}; {res.suspects} commits in "
+              f"{res.good[:12]}..{res.bad[:12]}")
+        for commit, answer in res.probes:
+            print(f"probe {commit[:12]}: {answer}")
+        if not res.culprit and probe.last_output:
+            print("last probe output (tail):\n" + probe.last_output)
+        print(res.reason)
+    return 0 if res.culprit else 1
+
+
 def _repos(cfg: dict, names: list[str] | None):
     repos = config.repos(cfg)
     if names:
@@ -350,6 +377,18 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--timeout", type=int, default=1800, help="seconds per probe; a timeout is can't tell")
     b.add_argument("--json", action="store_true")
     b.set_defaults(func=cmd_bisect)
+
+    cb = sub.add_parser("canary-bisect", help="bisect a failed canary to its commit (V1-GAR-04)")
+    cb.add_argument("--config", required=True, help="infra-config checkout (culprit verification policy)")
+    cb.add_argument("--run-record", required=True,
+                    help="release-state canary/<repo>/runs/<date>.json (qq-canary-run/1)")
+    cb.add_argument("--repo-dir", required=True, help="a clone of the product repo holding both commits")
+    cb.add_argument("--run", required=True,
+                    help="the failed stage's check as a shell command; exit 0 pass, 125 can't tell, else fail")
+    cb.add_argument("--timeout", type=int, default=1800, help="seconds per probe; a timeout is can't tell")
+    cb.add_argument("--out", metavar="FILE", help="also write the result (qq-canary-bisect/1) here")
+    cb.add_argument("--json", action="store_true")
+    cb.set_defaults(func=cmd_canary_bisect)
 
     c = sub.add_parser("cycle", help="observe, group and revert verified culprits within the caps (V0-GAR-03)")
     live(c)

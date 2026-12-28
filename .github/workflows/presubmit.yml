@@ -65,3 +65,5 @@ jobs:
         run: python -m pytest -q -p no:cacheprovider tests/test_records.py::test_every_auto_revert_links_culprit_revert_and_fix -v
       - name: a planted test break gets a proposed revert, and revert precision is tracked (V1-GAR-01, V1-GAR-02 done-whens, offline)
         run: python -m pytest -q -p no:cacheprovider tests/test_cycle.py::test_planted_test_break_gets_a_proposed_revert tests/test_cycle.py::test_revert_precision_counts_a_confirmed_culprit -v
+      - name: a planted canary failure is bisected to its commit (V1-GAR-04 done-when, offline)
+        run: python -m pytest -q -p no:cacheprovider tests/test_canary.py::test_planted_canary_failure_is_bisected_to_its_commit -v

@@ -262,6 +262,27 @@ confirmed, wrong and pending per failure type and in total, and `precision` = co
 Like every revert, none of this runs live until the quirq gardener App exists and the ledger is
 bootstrapped (see "v0 status").
 
+## Canary bisection (V1-GAR-04)
+
+release's daily canary writes one record per product and day on its `release-state` branch,
+`canary/<repo>/runs/<date>.json` (schema `qq-canary-run/1`). When a canary is held, or rolled back
+after a failed soak (V1-REL-01: outcome `rolled-back`, stage `soak`), because a stage that ran failed, the culprit is among the commits after the
+last canary that shipped (`previous`) up to the failed one (`commit`). `qqgarden canary-bisect`
+reads that record and bisects the range with the same bisection and culprit verification as
+above, probing each commit with the failed stage's check:
+
+```sh
+qqgarden canary-bisect --config <infra-config> --run-record runs/2026-12-26.json \
+  --repo-dir <product clone> --run '<the failed stage, on one commit>' --json --out bisect.json
+```
+
+The result (schema `qq-canary-bisect/1`) names the stage, the range, every probe and the culprit,
+verified or not. A canary that errored, was held without a failed stage, or failed on the same
+commit that last shipped names no commit and is refused. Reverting the culprit is
+`qqgarden revert` with this result's culprit, within the caps. Presubmit plants a break in a
+12-commit repo, writes a held canary record over it and checks that the culprit is named.
+TODO(expert): which check each canary stage maps to, and running this from release's held signal.
+
 ## v0 status
 
 | Item | What | PR | State |
