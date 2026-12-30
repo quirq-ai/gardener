@@ -2,9 +2,9 @@
   "branch": "main",
   "builders": {
     "xo-space-postsubmit": {
-      "commit": "57f16ca302f2720ecd04eda68f795c5f40559fff",
-      "state": "red",
-      "url": "https://github.com/quirq-ai/xo-space/actions/runs/52291549305"
+      "commit": "1f4be05190507958d2a4ea4c287193f42b5035b5",
+      "state": "green",
+      "url": "https://github.com/quirq-ai/xo-space/actions/runs/52814803415"
     }
   },
   "coverage": {
@@ -16,36 +16,16 @@
       "b80096e177376b1708a4234daa45c8eedf894e2f xo-space-postsubmit",
       "9397fd6ab1eef814592db1ebc6dc81eea0bced05 xo-space-postsubmit"
     ],
-    "pending": [
-      "1f4be05190507958d2a4ea4c287193f42b5035b5 xo-space-postsubmit",
-      "3de7f9becce3b6979d15d7f25738e1f10b657928 xo-space-postsubmit"
-    ],
+    "pending": [],
     "retried": [],
     "since": "d70c48aed3dda27ee73fbc44d9b00cd60073356c"
   },
-  "green": "d87a1e20d3ce04a3061e5f5b5134db76cb9ec59e",
+  "green": "1f4be05190507958d2a4ea4c287193f42b5035b5",
   "head": "1f4be05190507958d2a4ea4c287193f42b5035b5",
   "notes": [],
-  "reason": "red: xo-space-postsubmit since 57f16ca302f2",
-  "red": [
-    {
-      "builder": "xo-space-postsubmit",
-      "first_bad": "57f16ca302f2720ecd04eda68f795c5f40559fff",
-      "first_bad_attempt": 1,
-      "first_bad_backfill": false,
-      "first_bad_running": false,
-      "last_good": "d87a1e20d3ce04a3061e5f5b5134db76cb9ec59e",
-      "last_good_attempt": 1,
-      "last_good_running": false,
-      "last_good_url": "https://github.com/quirq-ai/xo-space/actions/runs/51763899672",
-      "latest_bad": "57f16ca302f2720ecd04eda68f795c5f40559fff",
-      "suspects": [
-        "57f16ca302f2720ecd04eda68f795c5f40559fff"
-      ],
-      "url": "https://github.com/quirq-ai/xo-space/actions/runs/52291549305"
-    }
-  ],
+  "reason": "every post-submit builder's newest verdict is green",
+  "red": [],
   "repo": "xo-space",
   "schema": "qq-tree-status/1",
-  "state": "closed"
+  "state": "open"
 }
