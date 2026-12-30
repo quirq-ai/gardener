@@ -6,9 +6,12 @@ outcome is known:
 - `confirmed`: the revert landed and every builder of its failure group is green on the revert's
   own post-submit run. Without the commit the build passes, so it was the culprit.
 - `wrong`: the revert landed and a builder of the group is still red on the revert's own run, a
-  real red: the run's last two attempts both concluded `failure` (never green), and its failed
-  steps are a build or test step (groups.classify), not infra. A time-out, a broken workflow, a
-  fetch outage or one red attempt is not a verdict: the revert stays pending.
+  real red: the run's last two attempts both concluded `failure` (never green), and the failed
+  steps of each of the two are a build or test step (groups.classify), not infra. A time-out, a
+  broken workflow, a fetch outage or one red attempt is not a verdict: the revert stays pending.
+  After a run's first red attempt the cycle asks once per run for a re-run of its failed jobs
+  (nothing else re-runs it); the request, or its refusal, is reported as a precision outcome.
+  A run that went green after a red attempt is a flake, not a verdict: pending, then expired.
 - `closed`: the revert PR was closed without landing. A person may have found the commit
   innocent, or fixed it forward, or reverted it by hand, so this is counted on its own and never
   as wrong or confirmed.
@@ -48,6 +51,7 @@ class Judged:
     repo: str
     verdict: str        # confirmed, wrong, closed, expired, pending, or error (not written)
     reason: str
+    rerun: str = ""     # "asked" or "refused: <why>" when this tick asked for a re-run of a red
 
 
 def judge(entry: Entry, revert_url: str, repo: Repo, backend) -> Judged:
@@ -62,15 +66,19 @@ def judge(entry: Entry, revert_url: str, repo: Repo, backend) -> Judged:
         return Judged(**base, verdict="pending", reason="the revert has not landed")
     sha = landed.rstrip("/").rsplit("/", 1)[-1]
     builders = entry.builders or list(repo.postsubmit)
-    states, red, waiting = {}, [], []
+    states, red, waiting, rerun = {}, [], [], ""
     for b in builders:
         runs, _ = backend.runs(repo, b)
         run = postsubmit.latest_runs(runs).get((b, sha))
         states[b] = run.state if run else RunState.MISSING
         if states[b] is RunState.RED:
-            why = _not_a_real_red(run, repo, backend)
+            why, asked = _not_a_real_red(run, repo, backend)
+            rerun = rerun or asked
             (waiting if why else red).append(f"{b} ({why})" if why else b)
-        elif states[b] is not RunState.GREEN:
+        elif states[b] is RunState.GREEN:
+            if _red_on_an_attempt(run, repo, backend):
+                waiting.append(f"{b} (green after a red attempt: a flake, not a verdict)")
+        else:
             waiting.append(b)
     if red:
         return Judged(**base, verdict="wrong",
@@ -79,24 +87,56 @@ def judge(entry: Entry, revert_url: str, repo: Repo, backend) -> Judged:
     if not waiting:
         return Judged(**base, verdict="confirmed", reason=f"green on the revert {sha[:12]}: "
                       + ", ".join(sorted(states)))
-    return Judged(**base, verdict="pending",
+    return Judged(**base, verdict="pending", rerun=rerun,
                   reason=f"the revert {sha[:12]} has no verdict yet from " + ", ".join(sorted(waiting)))
 
 
-def _not_a_real_red(run, repo: Repo, backend) -> str:
-    """"" when the red is a verdict on the code; otherwise why it is not (yet)."""
+def _red_on_an_attempt(run, repo: Repo, backend) -> bool:
+    """A green run that was red on an earlier attempt: the revert's build is flaky, which says
+    nothing about the culprit either way."""
+    if run.attempt < 2:
+        return False
+    return any(CONCLUSIONS.get(c) is RunState.RED for c, _ in backend.attempts(repo, run.url, run.attempt))
+
+
+def _not_a_real_red(run, repo: Repo, backend) -> tuple[str, str]:
+    """("", "") when the red is a verdict on the code; otherwise why it is not (yet), and whether
+    this tick asked for a re-run ("asked", "refused: ...", or "")."""
     if run.conclusion != "failure":
-        return f"concluded {run.conclusion or 'running'}, not a test or build failure"
+        # A first attempt that timed out or never started is not re-run: a wrong revert that hangs
+        # the build ends `expired`, not `wrong`.
+        return f"concluded {run.conclusion or 'running'}, not a test or build failure", ""
     attempts = [c for c, _ in backend.attempts(repo, run.url, run.attempt)]
     states = [CONCLUSIONS.get(c, RunState.CANCELLED) for c in attempts]
     if RunState.GREEN in states:
-        return "green on another attempt"
+        return "green on another attempt", ""
     if attempts[-2:] != ["failure", "failure"]:
-        return "red once; waiting for a second red attempt"
-    kind = classify(backend.failed_steps(repo, run.url), None)
-    if kind not in ("build", "test"):
-        return f"its failed steps read as {kind}, not build or test"
-    return ""
+        if run.attempt == 1:
+            # Nothing else re-runs a landed revert's run, so without this a wrong revert would stay
+            # pending until it expires and precision would drift towards 100 %. One re-run of the
+            # failed jobs per run: a run past its first attempt is never asked again.
+            if problem := backend.forge.identity_problem():
+                return "red once; a re-run could not be asked for", f"refused: {problem[:80]}"
+            try:
+                asked = backend.forge.rerun(repo, run.url, True)
+            except Exception as err:   # noqa: BLE001 - no identity, or the API refused
+                return "red once; a re-run could not be asked for", f"refused: {type(err).__name__}"
+            if asked:
+                return "red once; asked for one re-run of its failed jobs", "asked"
+            return "red once; the re-run was refused", "refused: the forge said no"
+        return "red once; waiting for a second red attempt", ""
+    # Both red attempts must fail at a build or test step: a fetch outage on either one is not a
+    # verdict on the code.
+    kinds = []
+    for n in (run.attempt - 1, run.attempt):
+        steps = backend.attempt_failed_steps(repo, run.url, n)
+        if steps is None:
+            return f"the failed steps of attempt {n} are not known yet", ""
+        kinds.append(classify(steps, None))
+    bad = [k for k in kinds if k not in ("build", "test")]
+    if bad:
+        return f"its failed steps read as {bad[0]}, not build or test, on one of its two red attempts", ""
+    return "", ""
 
 
 def judge_all(repos: list[Repo], backend, ledger: Ledger, now: datetime, poll) -> list[Judged]:

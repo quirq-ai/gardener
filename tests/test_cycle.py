@@ -535,6 +535,7 @@ def _land_pr(tmp_path, xo, conclusion, attempts=1, step="test (demo)"):
                            "conclusion": conclusion, "id": "300", "attempt": n, "url": url})
     if conclusion == "failure":
         xo["failed_steps"][url] = [step]
+        xo.setdefault("attempt_failed_steps", {})[url] = {str(n): [step] for n in range(1, attempts + 1)}
     return sha
 
 
@@ -601,7 +602,7 @@ def test_a_red_that_is_not_a_verdict_on_the_code_leaves_the_revert_pending(cfg, 
     run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
     _land_pr(tmp_path, xo, conclusion, attempts=attempts, step=step)
     out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
-    assert not [x for x in out if x.group == "precision"]
+    assert not [x for x in out if x.group == "precision" and x.step.startswith("revert-")]
     assert not (tmp_path / "ledger" / "verdicts").exists()
     from qqgarden import precision
     led = Ledger(tmp_path / "ledger")
@@ -611,14 +612,21 @@ def test_a_red_that_is_not_a_verdict_on_the_code_leaves_the_revert_pending(cfg, 
     assert j.verdict == "pending" and why in j.reason, j.reason
 
 
-def test_a_red_re_run_that_went_green_is_not_wrong(cfg, tmp_path):
+def test_a_revert_that_is_red_then_green_is_a_flake_not_a_verdict(cfg, tmp_path, monkeypatch):
+    """Red then green on the revert's own commit says nothing about the culprit: pending, then
+    expired, never confirmed (the gardener's own re-run must not tilt precision up)."""
+    from qqgarden.backends import localforge
+    monkeypatch.setattr(localforge.LocalForge, "rerun", lambda self, repo, url, failed_only=True: True)
     xo = build(tmp_path, step="test (demo)")
     run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
     _land_pr(tmp_path, xo, "failure", attempts=1)
     xo["runs"].append({**xo["runs"][-1], "conclusion": "success", "attempt": 2})
     out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
-    [v] = [x for x in out if x.group == "precision"]
-    assert v.step == "revert-confirmed"
+    assert not [x for x in out if x.group == "precision" and x.step.startswith("revert-")]
+    from qqgarden import precision
+    backend = load("snapshot", path=snapshot(tmp_path, **{"xo-space": xo}), forge_dir=tmp_path / "forge")
+    [j] = precision.judge_all(config.repos(cfg), backend, Ledger(tmp_path / "ledger"), NOW, cycle.LANDED_POLL)
+    assert j.verdict == "pending" and "a flake, not a verdict" in j.reason
 
 
 def test_an_old_revert_with_no_verdict_expires(cfg, tmp_path):
@@ -674,3 +682,128 @@ def test_no_precision_summary_before_the_first_revert(cfg, tmp_path):
     led = Ledger(tmp_path / "ledger")
     assert precision.write_summary(led, NOW) is False and not (tmp_path / "ledger").exists()
     assert precision.summary(led, NOW)["by_kind"]["all"]["precision"] is None
+
+
+def test_a_first_red_on_the_revert_asks_once_for_a_re_run(cfg, tmp_path, monkeypatch):
+    """Nothing else re-runs a landed revert's run: without this a wrong revert never gets its
+    second red and precision drifts to 100 %."""
+    from qqgarden.backends import localforge
+    asked = []
+    monkeypatch.setattr(localforge.LocalForge, "rerun",
+                        lambda self, repo, url, failed_only=True: asked.append((url, failed_only)) or True)
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    _land_pr(tmp_path, xo, "failure", attempts=1)
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    assert asked == [("https://example.invalid/xo-space/runs/300", True)]
+    # The re-run came back red too: now it is judged wrong, and nothing more is asked.
+    xo["runs"].append({**xo["runs"][-1], "attempt": 2})
+    xo["attempt_failed_steps"]["https://example.invalid/xo-space/runs/300"]["2"] = ["test (demo)"]
+    out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    [v] = [x for x in out if x.group == "precision"]
+    assert v.step == "revert-wrong" and len(asked) == 1
+
+
+def test_a_red_past_its_first_attempt_is_not_re_run_again(cfg, tmp_path, monkeypatch):
+    from qqgarden.backends import localforge
+    asked = []
+    monkeypatch.setattr(localforge.LocalForge, "rerun",
+                        lambda self, repo, url, failed_only=True: asked.append(url) or True)
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    _land_pr(tmp_path, xo, "failure", attempts=1)
+    xo["runs"].append({**xo["runs"][-1], "conclusion": "cancelled", "attempt": 2})
+    xo["runs"].append({**xo["runs"][-1], "conclusion": "failure", "attempt": 3})
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    assert asked == []
+
+
+def test_an_infra_red_and_a_test_red_are_not_wrong(cfg, tmp_path):
+    """Both red attempts must fail at a build or test step: a fetch outage on one is no verdict."""
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    _land_pr(tmp_path, xo, "failure", attempts=2)
+    url = "https://example.invalid/xo-space/runs/300"
+    xo["attempt_failed_steps"][url] = {"1": ["fetch (deps)"], "2": ["test (demo)"]}
+    out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    assert not [x for x in out if x.group == "precision" and x.step.startswith("revert-")]
+    assert not (tmp_path / "ledger" / "verdicts").exists()
+
+
+@pytest.mark.parametrize("rerun,why", [
+    (lambda self, repo, url, failed_only=True: False, "refused: the forge said no"),
+    (lambda self, repo, url, failed_only=True: (_ for _ in ()).throw(ConnectionError("502")),
+     "refused: ConnectionError"),
+])
+def test_a_refused_re_run_is_reported(cfg, tmp_path, monkeypatch, rerun, why):
+    from qqgarden.backends import localforge
+    monkeypatch.setattr(localforge.LocalForge, "rerun", rerun)
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    _land_pr(tmp_path, xo, "failure", attempts=1)
+    out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    [o] = [x for x in out if x.group == "precision"]
+    assert o.step == "rerun-refused" and o.reason.endswith(why), o.reason
+
+
+def test_an_asked_re_run_is_reported(cfg, tmp_path, monkeypatch):
+    from qqgarden.backends import localforge
+    monkeypatch.setattr(localforge.LocalForge, "rerun", lambda self, repo, url, failed_only=True: True)
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    _land_pr(tmp_path, xo, "failure", attempts=1)
+    out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    assert [x.step for x in out if x.group == "precision"] == ["rerun-asked"]
+
+
+def test_a_second_attempt_is_never_re_run(cfg, tmp_path, monkeypatch):
+    from qqgarden.backends import localforge
+    asked = []
+    monkeypatch.setattr(localforge.LocalForge, "rerun",
+                        lambda self, repo, url, failed_only=True: asked.append(url) or True)
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    _land_pr(tmp_path, xo, "failure", attempts=1)
+    # Attempt 1 was cancelled and attempt 2 is red: one red attempt, but past the first, so the
+    # gardener asks nothing (`attempt == 1`, not `<= 2`).
+    xo["runs"][-1]["conclusion"] = "cancelled"
+    xo["runs"].append({**xo["runs"][-1], "conclusion": "failure", "attempt": 2})
+    out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    assert asked == [] and not [x for x in out if x.group == "precision"]
+
+
+def test_a_dry_run_judges_nothing_and_asks_for_nothing(cfg, tmp_path, monkeypatch):
+    from qqgarden.backends import localforge
+    asked = []
+    monkeypatch.setattr(localforge.LocalForge, "rerun",
+                        lambda self, repo, url, failed_only=True: asked.append(url) or True)
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    _land_pr(tmp_path, xo, "failure", attempts=1)
+    out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, dry_run=True, precision=True)
+    assert asked == [] and not [x for x in out if x.group == "precision"]
+
+
+def test_a_run_green_on_an_earlier_attempt_is_never_wrong(cfg, tmp_path):
+    """Green, then red twice on the same run: the revert built green once, so it is no verdict."""
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    _land_pr(tmp_path, xo, "failure", attempts=3)
+    xo["runs"][-3]["conclusion"] = "success"
+    out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    assert not [x for x in out if x.group == "precision"]
+    assert not (tmp_path / "ledger" / "verdicts").exists()
+
+
+def test_no_identity_asks_nothing_and_says_so(cfg, tmp_path, monkeypatch):
+    from qqgarden.backends import localforge
+    asked = []
+    monkeypatch.setattr(localforge.LocalForge, "rerun",
+                        lambda self, repo, url, failed_only=True: asked.append(url) or True)
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    _land_pr(tmp_path, xo, "failure", attempts=1)
+    monkeypatch.setattr(localforge.LocalForge, "identity_problem", lambda self: "no bot identity")
+    out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    [o] = [x for x in out if x.group == "precision"]
+    assert asked == [] and o.step == "rerun-refused" and o.reason.endswith("refused: no bot identity")
