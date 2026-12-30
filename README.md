@@ -184,8 +184,8 @@ failure group it finds a culprit, and reverts it if the caps allow:
   its permissions). It needs, on the onboarded repos only:
   - contents: write, to push revert branches;
   - pull requests: write, to open revert PRs (and enable auto-merge once `auto_land_repos` allows);
-  - actions: write, to re-run a culprit's post-submit (verification) and dispatch backfills; read
-    is not enough for either;
+  - actions: write, to re-run a culprit's post-submit (verification), re-run a red revert's
+    post-submit once (precision) and dispatch backfills; read is not enough for any of them;
   - metadata: read (always granted).
 
   The workflow mints the token for exactly the repos infra-config onboards and passes it as
@@ -252,9 +252,11 @@ Each revert then gets one write-once verdict in the ledger (`verdicts/<id>.json`
 - `confirmed`: it landed and every builder of its failure group is green on the revert's own
   post-submit run;
 - `wrong`: it landed and a builder of the group is still red on the revert's own run, a real red:
-  the last two attempts concluded `failure` and the failed steps are build or test steps. A
-  time-out, a broken workflow or an infra step leaves it pending. After a first red attempt the
-  cycle asks once for a re-run of the failed jobs, so a wrong revert is judged, not left to expire;
+  the last two attempts concluded `failure` and the failed steps of both are build or test steps.
+  A time-out, a broken workflow or an infra step on either attempt leaves it pending, and so does
+  a run that went green after a red attempt (a flake). After a run's first red attempt the cycle
+  asks once per run for a re-run of its failed jobs, and reports the request (`rerun-asked`) or a
+  refusal (`rerun-refused`), so a wrong revert is judged, not left to expire;
 - `closed`: its PR was closed without landing. That may be an innocent commit, a fix forward or a
   revert by hand, so it is counted apart, never as wrong;
 - `expired`: no verdict within 14 days.

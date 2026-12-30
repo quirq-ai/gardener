@@ -208,6 +208,13 @@ def judge_reverts(repos: list[Repo], backend, ledger: Ledger, now: datetime) -> 
     out = []
     try:
         for j in precision.judge_all(repos, backend, ledger, now, LANDED_POLL):
+            if j.rerun:
+                # A re-run of a red revert, asked for or refused, is reported like a culprit's. A
+                # refusal (no actions: write, say) is asked again next cycle and reported each time,
+                # so it is never retried silently until the revert expires.
+                out.append(Outcome(repo=j.repo, group="precision", kind="",
+                                   step="rerun-asked" if j.rerun == "asked" else "rerun-refused",
+                                   reason=f"{j.id}: {j.rerun}"))
             if j.verdict != "pending":
                 out.append(Outcome(repo=j.repo, group="precision", kind="",
                                    step="error" if j.verdict == "error" else f"revert-{j.verdict}",

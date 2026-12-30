@@ -12,7 +12,7 @@
 # writes (revert PRs, re-runs, backfill dispatches) use a short-lived token of the gardener's own
 # GitHub App, "quirq gardener". TODO(suraj): create it with repository permissions contents: write
 # (revert branches), pull requests: write (revert PRs), actions: write (re-run a culprit's
-# post-submit, dispatch backfills) and metadata: read, nothing else, installed on the onboarded
+# post-submit, re-run a red revert's post-submit once, dispatch backfills) and metadata: read, nothing else, installed on the onboarded
 # repos only; store its client id and private key as QQ_GARDENER_APP_CLIENT_ID and
 # QQ_GARDENER_APP_PRIVATE_KEY in this repo's `quirq-gardener` environment, limited to main. Install
 # it on a repo before infra-config onboards that repo. Without it the cycle reports what it would
@@ -226,7 +226,7 @@ jobs:
           repositories: ${{ steps.repos.outputs.names }}
           permission-contents: write        # revert branches
           permission-pull-requests: write   # revert PRs, auto-merge once auto_land_repos allows
-          permission-actions: write         # re-runs that verify a culprit, backfill dispatches
+          permission-actions: write         # re-runs (verify a culprit, judge a revert), backfills
       - name: open the ledger branch
         id: ledger
         env:
