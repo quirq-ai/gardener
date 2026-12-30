@@ -2,7 +2,7 @@
 
 | Repo | Tree | Why | Commits checked | Missing | Cancelled |
 |---|---|---|---|---|---|
-| xo-space | **closed** | red: xo-space-postsubmit since 57f16ca302f2 | 41 | 1 | 0 |
+| xo-space | **closed** | red: xo-space-postsubmit since 57f16ca302f2 | 45 | 1 | 0 |
 | website | **open** | every post-submit builder's newest verdict is green | 25 | 0 | 0 |
 | xo | **open** | every post-submit builder's newest verdict is green | 34 | 0 | 0 |
 | innernet | **open** | every post-submit builder's newest verdict is green | 11 | 0 | 0 |
