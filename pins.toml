@@ -3,7 +3,7 @@
 
 [infra-config]
 source = "https://github.com/quirq-ai/infra-config"
-commit = "40d8f2b3c214c52e285a1528d9e5734a9328fa7c"   # main after #37: onboards website (#31) and xo (#37); auto_revert.toml unchanged since #11
+commit = "91970808480eb54071215a6ada87cfebdf06f044"   # main after #40 (#40-#44): postmortem trigger `records` (V1-CFG-04); auto_revert.toml and repos.toml unchanged
 
 [test-pipelines]
 source = "https://github.com/quirq-ai/test-pipelines"
