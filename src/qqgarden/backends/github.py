@@ -219,6 +219,14 @@ class Backend:
         sha = pr.get("merge_commit_sha") if pr.get("merged_at") else ""
         return self.commit_url(repo, sha) if sha else ""
 
+    def closed_unmerged(self, repo: Repo, url: str) -> bool:
+        """The revert PR was closed and never merged (precision counts it apart, as `closed`)."""
+        number = url.rstrip("/").rsplit("/", 1)[-1]
+        if not number.isdigit():
+            return False
+        pr = self._get(f"/repos/{repo.slug}/pulls/{number}") or {}
+        return pr.get("state") == "closed" and not pr.get("merged_at")
+
     def rerun(self, repo: Repo, run_url: str, failed_only: bool = True) -> bool:
         """Re-run a red run's failed jobs (the culprit), or a whole green run (its parent)."""
         token = self._need_identity()

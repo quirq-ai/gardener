@@ -10,11 +10,13 @@ from qqgarden.ledger import Entry, Ledger
 from qqgarden.policy import Policy
 
 
-def run_cycle(cfg, snap, tmp_path, dry_run=False):
+def run_cycle(cfg, snap, tmp_path, dry_run=False, precision=False):
+    """The cycle's outcomes; revert-precision verdicts (V1-GAR-02) only with `precision`."""
     backend = load("snapshot", path=snap, forge_dir=tmp_path / "forge")
     repos = [r for r in config.repos(cfg) if r.name == "xo-space"]
-    return cycle.run(cfg, repos, backend, Ledger(tmp_path / "ledger"), Policy.from_config(cfg), NOW,
-                     timedelta(minutes=15), 100, dry_run=dry_run)
+    out = cycle.run(cfg, repos, backend, Ledger(tmp_path / "ledger"), Policy.from_config(cfg), NOW,
+                    timedelta(minutes=15), 100, dry_run=dry_run)
+    return out if precision else [o for o in out if o.group != "precision"]
 
 
 def test_planted_build_break_is_reverted_within_30_minutes(cfg, tmp_path):
@@ -494,3 +496,181 @@ def test_cli_revert_takes_a_one_commit_range_whose_first_red_is_a_backfill(confi
                        "--publish-ledger", "ledger", "--bisect-json", str(bj), "--json")
     assert cli.main(args) == 0
     assert json.loads(capsys.readouterr().out)[0]["step"] == "proposed"
+
+
+def test_planted_test_break_gets_a_proposed_revert(cfg, tmp_path):
+    """V1-GAR-01 done-when, offline: a planted test break (a `test (...)` step fails, red twice on
+    its own run, parent green twice) gets a revert PR that is proposed, never landed, even in a
+    repo that allows auto-landing: test_failure.submit_daily_limit is 0 in auto_revert.toml."""
+    cfg["auto_revert"]["policy"]["auto_land_repos"] = ["xo-space"]
+    assert cfg["auto_revert"]["test_failure"]["submit_daily_limit"] == 0
+    xo = build(tmp_path, step="test (demo)")
+    culprit = xo["commits"][1]
+    [o] = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    assert o.kind == "test" and o.step == "proposed", o.reason
+    assert o.culprit == culprit["sha"] and "test reverts are proposed only" in o.reason
+    assert remote_main_state(tmp_path) == "broken"          # nothing landed
+    pr = json.loads((tmp_path / "forge" / "prs" / "1.json").read_text())
+    assert pr["title"] == f"Revert {culprit['sha'][:12]} (qq gardener)"
+    assert "V1-GAR-01" in pr["body"] and "`xo-space-postsubmit: test (demo)`" in pr["body"]
+    assert pr["assignees"] == ["sharmasuraj0123"]
+    [e] = Ledger(tmp_path / "ledger").entries()
+    assert e.kind == "test" and e.action == "propose" and e.builders == ["xo-space-postsubmit"]
+
+
+def _land_pr(tmp_path, xo, conclusion, attempts=1, step="test (demo)"):
+    """Merge the first local revert PR onto main and give its commit a post-submit verdict, on
+    `attempts` attempts of one run."""
+    import subprocess
+    pr = json.loads((tmp_path / "forge" / "prs" / "1.json").read_text())
+    remote = tmp_path / "xo-space.git"
+    subprocess.run(["git", "push", "-q", ".", f"refs/heads/{pr['branch']}:refs/heads/main"], cwd=remote, check=True)
+    sha = subprocess.run(["git", "rev-parse", "refs/heads/main"], cwd=remote, check=True,
+                         capture_output=True, text=True).stdout.strip()
+    when = (NOW - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    xo["commits"].insert(0, {"sha": sha, "landed_at": when, "title": pr["title"]})
+    url = "https://example.invalid/xo-space/runs/300"
+    for n in range(1, attempts + 1):
+        xo["runs"].append({"builder": "xo-space-postsubmit", "commit": sha, "status": "completed",
+                           "conclusion": conclusion, "id": "300", "attempt": n, "url": url})
+    if conclusion == "failure":
+        xo["failed_steps"][url] = [step]
+    return sha
+
+
+ZERO = {"confirmed": 0, "wrong": 0, "closed": 0, "expired": 0, "pending": 0}
+
+
+def _precision(tmp_path):
+    return json.loads((tmp_path / "ledger" / "summary" / "precision.json").read_text())["by_kind"]
+
+
+def test_revert_precision_counts_a_confirmed_culprit(cfg, tmp_path):
+    """V1-GAR-02: a revert whose own post-submit is green confirms the culprit, and the precision
+    summary the scorecard reads says 1 of 1."""
+    xo = build(tmp_path, step="test (demo)")
+    [o] = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    assert o.step == "proposed"
+    assert _precision(tmp_path)["all"] == {**ZERO, "pending": 1, "precision": None}
+    _land_pr(tmp_path, xo, "success")                 # an owner landed it; main is green again
+    out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    [v] = [x for x in out if x.group == "precision"]
+    assert v.step == "revert-confirmed", v.reason
+    assert _precision(tmp_path)["test"] == {**ZERO, "confirmed": 1, "precision": 1.0}
+    verdict = json.loads(next((tmp_path / "ledger" / "verdicts").glob("*.json")).read_text())
+    assert verdict["verdict"] == "confirmed" and verdict["schema"] == "qq-revert-verdict/1"
+    # A verdict is written once and never asked about again.
+    out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    assert not [x for x in out if x.group == "precision"]
+
+
+def test_a_closed_revert_is_counted_apart_never_as_wrong(cfg, tmp_path):
+    """Closed unmerged may be an innocent commit, a fix forward or a hand revert: not a verdict."""
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    p = tmp_path / "forge" / "prs" / "1.json"
+    p.write_text(json.dumps({**json.loads(p.read_text()), "closed": True}))
+    out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    [v] = [x for x in out if x.group == "precision"]
+    assert v.step == "revert-closed" and "closed without landing" in v.reason
+    assert _precision(tmp_path)["all"] == {**ZERO, "closed": 1, "precision": None}
+
+
+def test_revert_precision_counts_still_red_twice_after_the_revert_as_wrong(cfg, tmp_path):
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    _land_pr(tmp_path, xo, "failure", attempts=2)
+    out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    [v] = [x for x in out if x.group == "precision"]
+    assert v.step == "revert-wrong" and "still red on the revert" in v.reason
+    assert _precision(tmp_path)["all"]["precision"] == 0.0
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("conclusion,attempts,step,why", [
+    ("failure", 1, "test (demo)", "red once"),
+    ("timed_out", 2, "test (demo)", "concluded timed_out"),
+    ("startup_failure", 2, "test (demo)", "concluded startup_failure"),
+    ("failure", 2, "fetch (deps)", "read as infra"),
+])
+def test_a_red_that_is_not_a_verdict_on_the_code_leaves_the_revert_pending(cfg, tmp_path, conclusion,
+                                                                            attempts, step, why):
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    _land_pr(tmp_path, xo, conclusion, attempts=attempts, step=step)
+    out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    assert not [x for x in out if x.group == "precision"]
+    assert not (tmp_path / "ledger" / "verdicts").exists()
+    from qqgarden import precision
+    led = Ledger(tmp_path / "ledger")
+    snap = snapshot(tmp_path, **{"xo-space": xo})
+    backend = load("snapshot", path=snap, forge_dir=tmp_path / "forge")
+    [j] = precision.judge_all(config.repos(cfg), backend, led, NOW, cycle.LANDED_POLL)
+    assert j.verdict == "pending" and why in j.reason, j.reason
+
+
+def test_a_red_re_run_that_went_green_is_not_wrong(cfg, tmp_path):
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    _land_pr(tmp_path, xo, "failure", attempts=1)
+    xo["runs"].append({**xo["runs"][-1], "conclusion": "success", "attempt": 2})
+    out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    [v] = [x for x in out if x.group == "precision"]
+    assert v.step == "revert-confirmed"
+
+
+def test_an_old_revert_with_no_verdict_expires(cfg, tmp_path):
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    from qqgarden import precision
+    led = Ledger(tmp_path / "ledger")
+    backend = load("snapshot", path=snapshot(tmp_path, **{"xo-space": xo}), forge_dir=tmp_path / "forge")
+    later = NOW + cycle.LANDED_POLL + timedelta(hours=1)
+    [j] = precision.judge_all(config.repos(cfg), backend, led, later, cycle.LANDED_POLL)
+    assert j.verdict == "expired"
+    assert precision.summary(led, later)["by_kind"]["all"] == {**ZERO, "expired": 1, "precision": None}
+    # Written once: never asked about again.
+    assert not precision.judge_all(config.repos(cfg), backend, led, later, cycle.LANDED_POLL)
+
+
+def test_one_revert_that_cannot_be_judged_does_not_block_the_others(cfg, tmp_path, monkeypatch):
+    from qqgarden import precision
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    led = Ledger(tmp_path / "ledger")
+    [e] = led.entries()
+    other = Entry(**{**e.__dict__, "id": e.id + "-b"})
+    monkeypatch.setattr(led, "entries", lambda: [other, e])
+    monkeypatch.setattr(led, "revert_links", lambda: {e.id: "local://1", other.id: "local://2"})
+    calls = []
+
+    def judge(entry, url, repo, backend):
+        calls.append(entry.id)
+        if entry.id == other.id:
+            raise ConnectionError("502")
+        return precision.Judged(entry.id, entry.repo, "confirmed", "green")
+    monkeypatch.setattr(precision, "judge", judge)
+    backend = load("snapshot", path=snapshot(tmp_path, **{"xo-space": xo}), forge_dir=tmp_path / "forge")
+    js = precision.judge_all(config.repos(cfg), backend, led, NOW, cycle.LANDED_POLL)
+    assert [j.verdict for j in js] == ["error", "confirmed"] and calls == [other.id, e.id]
+    assert set(led.verdicts()) == {e.id}
+
+
+def test_revert_precision_waits_for_the_reverts_own_run(cfg, tmp_path):
+    xo = build(tmp_path, step="test (demo)")
+    run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path)
+    sha = _land_pr(tmp_path, xo, "success")
+    xo["runs"] = [r for r in xo["runs"] if r["commit"] != sha]       # its post-submit has not reported
+    out = run_cycle(cfg, snapshot(tmp_path, **{"xo-space": xo}), tmp_path, precision=True)
+    assert not [x for x in out if x.group == "precision"]
+    assert not (tmp_path / "ledger" / "verdicts").exists()
+    assert _precision(tmp_path)["all"]["pending"] == 1
+
+
+def test_no_precision_summary_before_the_first_revert(cfg, tmp_path):
+    from qqgarden import precision
+    led = Ledger(tmp_path / "ledger")
+    assert precision.write_summary(led, NOW) is False and not (tmp_path / "ledger").exists()
+    assert precision.summary(led, NOW)["by_kind"]["all"]["precision"] is None

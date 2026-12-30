@@ -76,6 +76,11 @@ class LocalForge:
                           cwd=remote, check=False).returncode == 0
         return self.commit_url(repo, tip) if on_main else ""
 
+    def closed_unmerged(self, repo, url: str) -> bool:
+        """A test closes a local PR by setting `"closed": true` in its file."""
+        pr = json.loads((self.dir / "prs" / f"{url.rsplit('/', 1)[1]}.json").read_text())
+        return bool(pr.get("closed")) and not self.landed(repo, url)
+
     def backfill(self, repo, builder: str, commit: str) -> None:
         d = self.dir / "dispatches"
         d.mkdir(parents=True, exist_ok=True)

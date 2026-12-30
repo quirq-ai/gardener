@@ -236,6 +236,95 @@ mention people or add links.
 
 TODO(suraj): file stubs in the affected repo instead, which needs the bot identity there.
 
+## Test-failure reverts and revert precision (V1-GAR-01, V1-GAR-02)
+
+A test failure (a `test (...)` step failed on the post-submit run) is reverted like a build break:
+verified red twice with a green parent, made clean, counted in the ledger. It is only ever
+**proposed**: `[test_failure] submit_daily_limit = 0` in `auto_revert.toml`, so the gardener opens
+the revert PR, assigns it to the rotation (the policy-owner while the rotation is empty), and an
+owner lands it. Its body lists the failed steps and, as information only, the failing tests from
+the results store, all as inline code. Presubmit plants a test break and checks that it gets a
+proposed revert even in a repo that allows auto-landing.
+
+Each revert then gets one write-once verdict in the ledger (`verdicts/<id>.json`, schema
+`qq-revert-verdict/1`):
+
+- `confirmed`: it landed and every builder of its failure group is green on the revert's own
+  post-submit run;
+- `wrong`: it landed and a builder of the group is still red on the revert's own run, a real red:
+  the last two attempts concluded `failure` and the failed steps are build or test steps. A
+  time-out, a broken workflow, an infra step or a single red attempt leaves it pending;
+- `closed`: its PR was closed without landing. That may be an innocent commit, a fix forward or a
+  revert by hand, so it is counted apart, never as wrong;
+- `expired`: no verdict within 14 days.
+
+Until then it is pending. One revert the API cannot answer for is skipped for that cycle; the
+others are still judged. The cycle keeps `summary/precision.json` on the ledger branch (schema
+`qq-gardener-precision/1`): confirmed, wrong, closed, expired and pending per failure type and in
+total, and `precision` = confirmed / (confirmed + wrong), `null` while nothing is judged. That
+file is what the scorecard reads.
+
+Like every revert, none of this runs live until the quirq gardener App exists and the ledger is
+bootstrapped (see "v0 status").
+
+## Canary bisection (V1-GAR-04)
+
+release's daily canary writes one record per product and day on its `release-state` branch,
+`canary/<repo>/runs/<date>.json` (schema `qq-canary-run/1`). When a canary is held, or rolled back
+after a failed soak (V1-REL-01: outcome `rolled-back`, stage `soak`), because a stage that ran failed, the culprit is among the commits after the
+last canary that shipped (`previous`) up to the failed one (`commit`). `qqgarden canary-bisect`
+reads that record and bisects the range with the same bisection and culprit verification as
+above, probing each commit with the failed stage's check:
+
+```sh
+qqgarden canary-bisect --config <infra-config> --run-record runs/2026-12-26.json \
+  --repo-dir <product clone> --run '<the failed stage, on one commit>' --json --out bisect.json
+```
+
+The result (schema `qq-canary-bisect/1`) names the stage, the range, every probe and the culprit,
+verified or not. A canary that errored, was held without a failed stage, or failed on the same
+commit that last shipped names no commit and is refused. The day's record keeps every run
+(`earlier` and `later` too); the newest failed one is bisected, or the one on `--commit`.
+`qqgarden revert` does not take a canary culprit: it reverts only suspects of a red post-submit
+range, so a commit that fails only the canary is reverted or fixed by a person, from this
+result. Presubmit plants a break in a
+12-commit repo, writes a held canary record over it and checks that the culprit is named.
+TODO(expert): which check each canary stage maps to, and running this from release's held signal.
+
+## Postmortem drafts (V1-GAR-03)
+
+Every failure record (test-pipelines' `Failure`) belongs to one postmortem.toml trigger: the
+trigger's `records` list names the record kinds it covers (V1-CFG-04; for example
+`canary-deploy-failed` covers `canary-held` and `canary-rollback`). The gardener never guesses: a
+kind no trigger names is an error for `draft` and is listed by `due`.
+
+```sh
+qqgarden postmortem draft --config <infra-config> --record <failures/<record dir>> \
+  --canary-run runs/2026-12-26.json --bisect bisect.json [--out draft.md | --open]
+qqgarden postmortem due --config <infra-config> --records <failures dir>   # exit 1 if one is overdue
+```
+
+`draft` fills infra-config's `templates/postmortem.md` for a `required` or `stub` trigger (a
+`track` one gets none), blameless and from evidence only: each sentence of the summary, each
+timeline row and the record needs cite the record, the canary run, the operation key or a commit.
+The root cause is written only from a verified bisection (`canary-bisect`, above) and is marked as
+inferred, with its probes; without one it says it is not known. Impact on users, action items and
+lessons are left for the reviewing owner (`[policy] reviewed_by`). Text from records and runs is
+inline code, times and the run link are shown as they are only in their own strict shape, stage
+names only when they are public labels, and a stage detail that reads as security-related is
+withheld; the record is read through qqresults' public view, and a security-looking record gets
+no public draft. The canary run and bisection must be this record's: the same repo and first bad
+commit, and the bisection of that run's range and failed stage; anything else is refused. `--open` files the draft as an issue in this repo (labelled `postmortem`, found
+again by its marker, so never twice) and links it to the record as `postmortem`.
+
+`due` lists the records of `required` triggers that have no postmortem yet, and which are past
+`[policy] draft_within_hours` (24): the check behind "a draft for every canary rollback within
+24 h". A security-looking record (every `fuzz` record) is listed as private and never overdue,
+since its postmortem is a person's, off the public tracker; a record that cannot be read is
+listed and the rest still are. Presubmit runs it on a planted rollback: due, overdue after 24 h, and cleared by `--open`.
+Until infra-config's V1-CFG-04 change is pinned here, the tests add the `records` lines to a copy
+of the pinned config.
+
 ## v0 status
 
 | Item | What | PR | State |
@@ -256,7 +345,8 @@ token for exactly the repos infra-config onboards, and that step fails if one is
 revert lands on its own until a repo is listed in `auto_land_repos`.
 
 Out of scope for v0: test-failure reverts that land, revert precision, postmortem drafting and
-canary bisection (v1); agents holding the rotation (v2).
+canary bisection (v1, built offline above and below; live once the App exists); agents holding the
+rotation (v2).
 
 ## Working here
 

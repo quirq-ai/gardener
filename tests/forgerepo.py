@@ -13,8 +13,9 @@ def g(cwd, *a):
 
 
 def build(tmp: Path, repo="xo-space", n=6, brk=5, step_min=10, red_after_break=True, conflict=False,
-          rerun_red=True):
-    """Commits 1..n land step_min apart, the newest `step_min` ago... the break at `brk` only touches
+          rerun_red=True, step="build (demo)"):
+    """Commits 1..n land step_min apart, the newest `step_min` ago... `step` is the failed step on each red run (`test (demo)` plants a test
+    break); the break at `brk` only touches
     `state`; other commits add their own file, so reverting the break is clean (unless `conflict`)."""
     work, remote = tmp / f"{repo}-work", tmp / f"{repo}.git"
     work.mkdir()
@@ -43,7 +44,7 @@ def build(tmp: Path, repo="xo-space", n=6, brk=5, step_min=10, red_after_break=T
                      "conclusion": "failure" if red else "success", "id": str(100 + i), "attempt": 1,
                      "url": url, "started_at": stamp(landed + timedelta(minutes=1))})
         if red:
-            steps[url] = ["build (demo)"]
+            steps[url] = [step]
         if i == brk and rerun_red:   # the culprit's post-submit was re-run, and is red again,
             runs.append({**runs[-1], "attempt": 2, "started_at": stamp(NOW - timedelta(minutes=3))})
             parent = next(r for r in runs if r["id"] == str(100 + i - 1))

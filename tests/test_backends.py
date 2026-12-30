@@ -142,3 +142,14 @@ def test_github_attempt_failed_steps_reads_that_attempt(monkeypatch):
     assert b.attempt_failed_steps(REPO, url, 4) is None          # no such attempt
     assert b.attempt_failed_steps(REPO, url, 5) is None          # more jobs than one page
     assert b.attempt_failed_steps(REPO, "not a run", 1) is None
+
+
+@pytest.mark.parametrize("pr,closed", [
+    ({"state": "closed", "merged_at": None}, True),
+    ({"state": "closed", "merged_at": "2026-12-28T10:00:00Z"}, False),   # merged: landed, not closed
+    ({"state": "open", "merged_at": None}, False),
+])
+def test_closed_unmerged_is_only_a_pr_closed_without_merging(monkeypatch, pr, closed):
+    b = github.Backend(token="")
+    monkeypatch.setattr(b, "_get", lambda path: pr)
+    assert b.closed_unmerged(REPO, "https://github.com/quirq-ai/xo-space/pull/7") is closed
